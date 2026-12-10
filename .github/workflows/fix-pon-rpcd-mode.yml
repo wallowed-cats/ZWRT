@@ -1,0 +1,43 @@
+name: fix-pon-rpcd-mode
+
+on:
+  push:
+    branches: [ master ]
+    paths:
+      - '.github/workflows/fix-pon-rpcd-mode.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: master
+
+      - name: Restore executable bit
+        run: |
+          set -eu
+          F="package/zte/luci-app-zte-pon/root/usr/libexec/rpcd/luci.zte-pon"
+          echo "before: $(git ls-files -s "$F")"
+          before_sha=$(git hash-object "$F")
+          git update-index --chmod=+x "$F"
+          echo "after : $(git ls-files -s "$F")"
+          after_sha=$(git hash-object "$F")
+          echo "blob sha before=$before_sha after=$after_sha"
+          [ "$before_sha" = "$after_sha" ] || { echo "content changed unexpectedly"; exit 1; }
+          [ -x "$F" ] || { echo "still not executable in index"; exit 1; }
+
+      - name: Commit and retire this workflow
+        run: |
+          set -eu
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package/zte/luci-app-zte-pon/root/usr/libexec/rpcd/luci.zte-pon
+          git rm -q .github/workflows/fix-pon-rpcd-mode.yml
+          git commit -m "luci-app-zte-pon: restore executable mode (100755) on rpcd plugin" -m "The previous push used the MCP push_files API which wrote this file as mode 100644. rpcd only loads executable plugins, so the rebuilt firmware had no luci.zte-pon ubus object and the LuCI page failed with 'Object not found'. Restore 100755; file content is unchanged (blob d6a87e9a)."
+          git push origin HEAD:master
