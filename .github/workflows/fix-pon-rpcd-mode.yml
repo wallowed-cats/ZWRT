@@ -25,12 +25,18 @@ jobs:
           F="package/zte/luci-app-zte-pon/root/usr/libexec/rpcd/luci.zte-pon"
           echo "before: $(git ls-files -s "$F")"
           before_sha=$(git hash-object "$F")
-          git update-index --chmod=+x "$F"
+          # chmod the worktree file, then let git add record mode 100755 in the index.
+          # (git update-index --chmod=+x alone does not change the worktree bit and a
+          #  later git add may reset it, so do it this way.)
+          chmod +x "$F"
+          git add "$F"
           echo "after : $(git ls-files -s "$F")"
           after_sha=$(git hash-object "$F")
-          echo "blob sha before=$before_sha after=$after_sha"
+          mode=$(git ls-files -s "$F" | awk '{print $1}')
+          echo "blob sha before=$before_sha after=$after_sha mode=$mode"
           [ "$before_sha" = "$after_sha" ] || { echo "content changed unexpectedly"; exit 1; }
-          [ -x "$F" ] || { echo "still not executable in index"; exit 1; }
+          [ "$mode" = "100755" ] || { echo "mode is $mode, expected 100755"; exit 1; }
+          echo "OK: mode fixed to 100755, content unchanged"
 
       - name: Commit and retire this workflow
         run: |
