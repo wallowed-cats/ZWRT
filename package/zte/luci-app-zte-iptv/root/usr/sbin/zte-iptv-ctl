@@ -16,19 +16,20 @@ LOCK_HELD=0
 NL="
 "
 
+# JSON string escaping.
+#
+# NOTE: do not rewrite this with awk gsub(). busybox 1.37 changed the
+# backslash handling of the sub()/gsub() replacement string (upstream
+# commit 5f84c563 "awk: fix backslash handling in sub() builtins"):
+# every "\x" escape in the replacement is now collapsed to "x", so the
+# classic gsub(/"/, "\\\"") idiom silently emits an unescaped quote
+# and the resulting JSON is invalid. sed/tr behave identically on every
+# busybox, so the escaping is done there instead.
 json_escape() {
-	printf '%s' "${1:-}" | awk '
-		BEGIN { ORS = "" }
-		{
-			gsub(/\\/, "\\\\")
-			gsub(/"/, "\\\"")
-			gsub(/\r/, "")
-			gsub(/\t/, "\\t")
-			if (NR > 1)
-				printf "\\n"
-			printf "%s", $0
-		}
-	'
+	printf '%s\n' "${1:-}" \
+		| tr -d '\000-\010\011\013\014\016-\037' \
+		| sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e '$!s/$/\\n/' \
+		| tr -d '\n'
 }
 
 fail_json() {
