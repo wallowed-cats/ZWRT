@@ -1,0 +1,189 @@
+name: refork-sync-and-add-build
+
+# One-shot: replace this fork's master with a clean mirror of upstream fxfall/ZWRT
+# (which already carries the BusyBox awk JSON-escaping fix), then add the
+# in-repo build workflow so firmware is built inside THIS repository.
+
+on:
+  push:
+    branches: [ master ]
+    paths:
+      - '.github/workflows/refork-sync.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v4
+        with:
+          ref: master
+          fetch-depth: 1
+
+      - name: Mirror upstream master
+        run: |
+          set -eux
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/fxfall/ZWRT.git || true
+          git fetch --no-tags --depth 1 upstream master
+          UP="$(git rev-parse FETCH_HEAD)"
+          git reset --hard "$UP"
+          echo "UPSTREAM_MASTER=$UP" >> "$GITHUB_ENV"
+          echo "upstream master = $UP"
+
+      - name: Verify upstream fix is present
+        run: |
+          set -eux
+          PON=package/zte/luci-app-zte-pon/root/usr/libexec/rpcd/luci.zte-pon
+          IPTV=package/zte/luci-app-zte-iptv/root/usr/sbin/zte-iptv-ctl
+          grep -q 'function esc_ch' "$PON"
+          grep -q 'function esc_ch' "$IPTV"
+          if grep -q 'gsub(/' "$PON"; then echo "PON still uses gsub"; exit 1; fi
+          sh -n "$PON"
+          sh -n "$IPTV"
+          chmod 755 "$PON" "$IPTV"
+          git update-index --chmod=+x "$PON" "$IPTV"
+          git ls-files -s "$PON" "$IPTV"
+
+      - name: Add in-repo build workflow
+        run: |
+          set -eux
+          mkdir -p .github/workflows
+          cat > .github/workflows/build-f7005mv3.yml <<'YAML'
+          name: Build ZWRT Firmware (ZTE F7005MV3)
+
+          on:
+            push:
+              branches: [ master ]
+              paths:
+                - '.github/workflows/build-f7005mv3.yml'
+            workflow_dispatch:
+
+          permissions:
+            contents: write
+
+          env:
+            TZ: Asia/Shanghai
+
+          jobs:
+            build:
+              name: Build zte_f7005mv3
+              runs-on: ubuntu-24.04
+              timeout-minutes: 360
+
+              steps:
+                - name: Free disk space
+                  run: |
+                    sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+                    sudo docker image prune -af
+                    df -h /
+
+                - name: Checkout this repository
+                  uses: actions/checkout@v4
+                  with:
+                    fetch-depth: 1
+
+                - name: Record source commit
+                  run: |
+                    echo "SRC_COMMIT=$(git rev-parse HEAD)" >> $GITHUB_ENV
+                    echo "Source commit: $SRC_COMMIT"
+
+                - name: Clone ZWRT source (this fork)
+                  run: |
+                    git clone --depth 1 "https://github.com/${{ github.repository }}.git" zwrt
+                    cd zwrt && echo "cloned $(git rev-parse HEAD)"
+
+                - name: Install build dependencies
+                  run: |
+                    sudo apt-get update -y
+                    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+                      bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar flex gawk gettext gcc-multilib \
+                      g++-multilib git gnutls-dev gperf haveged help2man intltool lib32gcc-s1 libc6-dev-i386 libelf-dev \
+                      libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev \
+                      libreadline-dev libssl-dev libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs msmtp nano \
+                      ninja-build p7zip p7zip-full patch pkgconf python3 python3-pip python3-ply python3-docutils \
+                      python3-pyelftools python3-setuptools qemu-utils re2c rsync scons squashfs-tools subversion swig \
+                      texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd
+
+                - name: Update and install feeds
+                  working-directory: zwrt
+                  run: |
+                    ./scripts/feeds update -a
+                    ./scripts/feeds install -a
+
+                - name: Configure for F7005MV3
+                  working-directory: zwrt
+                  run: |
+                    cat > .config <<'EOF'
+                    CONFIG_TARGET_zte=y
+                    CONFIG_TARGET_zte_zx279133=y
+                    CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7005mv3=y
+                    CONFIG_TARGET_ROOTFS_INITRAMFS=y
+                    EOF
+                    make defconfig
+                    echo "--- selected device ---"
+                    grep -E '^CONFIG_TARGET_zte_zx279133_DEVICE_' .config
+
+                - name: Download sources
+                  working-directory: zwrt
+                  run: make download -j8 || make download -j1
+
+                - name: Build firmware
+                  working-directory: zwrt
+                  run: make -j$(nproc) || make -j1 V=s
+
+                - name: Collect firmware
+                  id: collect
+                  run: |
+                    echo "--- all built files ---"
+                    find zwrt/bin/targets/zte/zx279133/ -maxdepth 1 -type f 2>/dev/null || true
+                    mkdir -p firmware
+                    find zwrt/bin/targets/zte/zx279133/ -maxdepth 1 -type f \( -name '*f7005mv3*.bin' -o -name '*f7005mv3*.itb' \) -exec cp {} firmware/ \; 2>/dev/null || true
+                    ls -lh firmware
+                    echo "count=$(ls firmware | wc -l)" >> $GITHUB_OUTPUT
+                    cd firmware && sha256sum * > SHA256.txt && cat SHA256.txt
+
+                - name: Upload firmware artifact
+                  uses: actions/upload-artifact@v4
+                  if: steps.collect.outputs.count != '0'
+                  with:
+                    name: zwrt-f7005mv3-firmware
+                    path: firmware/*
+                    if-no-files-found: error
+
+                - name: Publish release
+                  if: steps.collect.outputs.count != '0'
+                  env:
+                    GH_TOKEN: ${{ github.token }}
+                  run: |
+                    TAG="zwrt-f7005mv3-$(date +%Y%m%d-%H%M)"
+                    cat > notes.md <<EOF
+                    ## ZWRT 固件 - ZTE ZXHN F7005MV3 (ZX279133)
+
+                    - 源码: https://github.com/${{ github.repository }} (fork of fxfall/ZWRT)
+                    - 源码 commit: $SRC_COMMIT
+                    - Target: zte/zx279133, Profile: zte_f7005mv3
+                    - 已包含上游 BusyBox awk JSON 转义修复（esc_ch 实现）
+                    - 包含 initramfs.itb 与 squashfs-sysupgrade.bin
+                    - 刷机前请完整备份原厂分区并核对 SHA256.txt
+                    EOF
+                    gh release create "$TAG" firmware/*.bin firmware/*.itb firmware/SHA256.txt \
+                      --repo "$GITHUB_REPOSITORY" \
+                      --title "ZWRT F7005MV3 固件 $TAG" \
+                      --notes-file notes.md
+          YAML
+          git add .github/workflows/build-f7005mv3.yml
+          echo "--- build workflow staged ---"
+          head -5 .github/workflows/build-f7005mv3.yml
+
+      - name: Commit and force-push (mirror upstream)
+        run: |
+          set -eux
+          git commit -m "build: build F7005MV3 firmware in this repository" -m "Fork master is now a clean mirror of upstream fxfall/ZWRT master at $UPSTREAM_MASTER, which already contains the BusyBox awk JSON escaping fix (esc_ch byte-wise escaper replacing gsub), plus the PKG_RELEASE bumps and the status.js/api.js robustness fixes. Adds .github/workflows/build-f7005mv3.yml so firmware is built inside this repo instead of the separate Actions-OpenWrt repository. Both shell entrypoints keep mode 100755."
+          git push --force origin HEAD:master
