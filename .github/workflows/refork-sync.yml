@@ -1,8 +1,11 @@
 name: refork-sync-and-add-build
 
-# One-shot: replace this fork's master with a clean mirror of upstream fxfall/ZWRT
+# One-shot: make this fork's master tree identical to upstream fxfall/ZWRT master
 # (which already carries the BusyBox awk JSON-escaping fix), then add the
 # in-repo build workflow so firmware is built inside THIS repository.
+#
+# No force push: the new commit simply adopts the upstream tree, so the push is
+# a normal fast-forward. (Force push to master is rejected by branch protection.)
 
 on:
   push:
@@ -25,7 +28,7 @@ jobs:
           ref: master
           fetch-depth: 1
 
-      - name: Mirror upstream master
+      - name: Adopt upstream tree
         run: |
           set -eux
           git config user.name "github-actions[bot]"
@@ -33,9 +36,13 @@ jobs:
           git remote add upstream https://github.com/fxfall/ZWRT.git || true
           git fetch --no-tags --depth 1 upstream master
           UP="$(git rev-parse FETCH_HEAD)"
-          git reset --hard "$UP"
           echo "UPSTREAM_MASTER=$UP" >> "$GITHUB_ENV"
           echo "upstream master = $UP"
+          # replace index + worktree with the upstream tree (deletes files that
+          # upstream does not have, keeps git history intact)
+          git read-tree --reset -u FETCH_HEAD
+          echo "--- workflows now present ---"
+          ls .github/workflows/
 
       - name: Verify upstream fix is present
         run: |
@@ -83,11 +90,6 @@ jobs:
                     sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
                     sudo docker image prune -af
                     df -h /
-
-                - name: Checkout this repository
-                  uses: actions/checkout@v4
-                  with:
-                    fetch-depth: 1
 
                 - name: Record source commit
                   run: |
@@ -178,12 +180,12 @@ jobs:
                       --title "ZWRT F7005MV3 固件 $TAG" \
                       --notes-file notes.md
           YAML
-          git add .github/workflows/build-f7005mv3.yml
-          echo "--- build workflow staged ---"
-          head -5 .github/workflows/build-f7005mv3.yml
+          git add -A
+          echo "--- staged ---"
+          git status --short | head -20
 
-      - name: Commit and force-push (mirror upstream)
+      - name: Commit and push
         run: |
           set -eux
-          git commit -m "build: build F7005MV3 firmware in this repository" -m "Fork master is now a clean mirror of upstream fxfall/ZWRT master at $UPSTREAM_MASTER, which already contains the BusyBox awk JSON escaping fix (esc_ch byte-wise escaper replacing gsub), plus the PKG_RELEASE bumps and the status.js/api.js robustness fixes. Adds .github/workflows/build-f7005mv3.yml so firmware is built inside this repo instead of the separate Actions-OpenWrt repository. Both shell entrypoints keep mode 100755."
-          git push --force origin HEAD:master
+          git commit -m "fork: adopt upstream master tree and build firmware in this repository" -m "Master now matches upstream fxfall/ZWRT master at $UPSTREAM_MASTER, which already contains the BusyBox awk JSON escaping fix (esc_ch byte-wise escaper replacing the gsub implementation that broke on busybox 1.37), the PKG_RELEASE bumps and the status.js/api.js robustness fixes. Adds .github/workflows/build-f7005mv3.yml so firmware is built inside this repository instead of the separate Actions-OpenWrt repository. Both shell entrypoints keep mode 100755."
+          git push origin HEAD:master
